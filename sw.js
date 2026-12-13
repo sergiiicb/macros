@@ -1,6 +1,6 @@
 // Service worker: l'app funciona sense connexió un cop oberta per primer cop.
-const VERSION = "macros-v21";
-const SHELL = ["./", "index.html", "styles.css", "app.js", "core.js", "foods.js", "gym-db.js", "gym.js", "sync.js", "friends.js", "i18n.js", "firebase-config.js",
+const VERSION = "macros-v22";
+const SHELL = ["./", "index.html", "styles.css", "app.js", "core.js", "foods.js", "gym-db.js", "gym.js", "sync.js", "friends.js", "social.js", "i18n.js", "firebase-config.js",
   "lib/firebase-app.js", "lib/firebase-auth.js", "lib/firebase-firestore-lite.js", "manifest.webmanifest",
   "icons/icon-192.png", "icons/icon-512.png", "icons/badge-96.png", "sounds/bell.mp3", "icons/apple-touch-icon.png"];
 
@@ -48,13 +48,45 @@ self.addEventListener("fetch", e => {
 self.addEventListener("notificationclick", e => {
   e.notification.close();
   e.waitUntil(self.clients.matchAll({ type: "window", includeUncontrolled: true }).then(cs => {
-    for (const c of cs) if ("focus" in c) return c.focus();
-    return self.clients.openWindow((e.notification.data && e.notification.data.url) || "./");
+    const url = (e.notification.data && e.notification.data.url) || "./";
+    for (const c of cs) if ("focus" in c) { if (url.includes("#")) c.postMessage({ type: "open", url }); return c.focus(); }
+    return self.clients.openWindow(url);
   }));
 });
 
-// L'app demana tancar la notificació del descans (acabat o substituït)
+// ——— notificació del descans ———
+// L'app avisa quan surts amb un descans en marxa. El SW mostra el compte enrere (a Android s'actualitza
+// cada segon al mateix lloc) i, en acabar, el substitueix per «Descans acabat» amb so i vibració.
+// Qualsevol missatge nou (un altre descans, tornar a l'app, saltar-lo) tanca les anteriors.
+const SESSION_TAGS = ["record-session", "record-rest-end"];
+let restToken = 0;
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const clock = ms => { const s = Math.max(0, Math.round(ms / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; };
+async function closeSession() {
+  const ns = await self.registration.getNotifications();
+  ns.forEach(n => { if (!n.tag || SESSION_TAGS.includes(n.tag)) n.close(); });
+}
+async function runRest(d, token) {
+  await closeSession();
+  const base = { tag: "record-session", icon: "icons/icon-192.png", badge: "icons/badge-96.png", body: d.body, silent: true, renotify: false, data: { url: d.url } };
+  const title = () => d.ios ? d.iosTitle : `${d.title} ${clock(d.end - Date.now())} · ${d.until}`;
+  await self.registration.showNotification(title(), base);
+  while (token === restToken && Date.now() < d.end) {
+    await sleep(Math.min(1000, Math.max(50, d.end - Date.now())));
+    if (token !== restToken) return;
+    if (!d.ios && Date.now() < d.end) await self.registration.showNotification(title(), base);
+  }
+  if (token !== restToken) return;
+  await closeSession();
+  await self.registration.showNotification(d.doneTitle, { tag: "record-rest-end", icon: "icons/icon-192.png", badge: "icons/badge-96.png",
+    body: d.body, silent: !d.sound, renotify: true, vibrate: [250, 120, 250, 120, 400], data: { url: d.url } });
+}
 self.addEventListener("message", e => {
-  if (!e.data || e.data.type !== "close-noti") return;
-  e.waitUntil(self.registration.getNotifications().then(ns => ns.forEach(n => { if (!n.tag || n.tag === e.data.tag) n.close(); })));
+  const d = e.data || {};
+  if (d.type === "rest") { const tk = ++restToken; e.waitUntil(runRest(d, tk).catch(() => {})); }
+  else if (d.type === "close-noti") { restToken++; e.waitUntil(closeSession()); }
+  else if (d.type === "social") {
+    e.waitUntil(self.registration.showNotification(d.title, { tag: d.tag, body: d.body, icon: d.icon || "icons/icon-192.png", badge: "icons/badge-96.png",
+      renotify: true, data: { url: d.url } }));
+  }
 });

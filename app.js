@@ -252,7 +252,7 @@ function dietNav() {
 function render() {
   renderHeader();
   $("#tabbar [data-tab=gym]").classList.toggle("live", !!S.gym.active);
-  $("#tabbar [data-tab=friends]").classList.toggle("badge", FR.incoming.length > 0);
+  $("#tabbar [data-tab=friends]").classList.toggle("badge", FR.incoming.length > 0 || (SYNC.state === "in" && (unreadNotis() > 0 || unreadChats() > 0)));
   const v = $("#view");
   if (UI.tab === "today") v.innerHTML = dietNav() + viewToday();
   else if (UI.tab === "meal") { v.innerHTML = dietNav() + viewMeal(); refreshAllLines(); }
@@ -277,7 +277,7 @@ function renderHeader() {
     h.innerHTML = gymHeader();
   } else {
     const titles = { foods: "Aliments", stats: "Estadístiques", profile: "Perfil", friends: "Amics" };
-    const extra = UI.tab === "foods" ? `<button class="btn primary sm" data-action="food-new">${ICON.plus}Nou aliment</button>` : "";
+    const extra = UI.tab === "foods" ? `<button class="btn primary sm" data-action="food-new">${ICON.plus}Nou aliment</button>` : UI.tab === "friends" ? socialBellHTML() : "";
     h.innerHTML = `<div class="top-inner"><h1>${titles[UI.tab]}</h1>${extra}</div>`;
   }
 }
@@ -1239,6 +1239,7 @@ function navBack() {
     if (GU.progEx) { GU.progEx = null; render(); return; }
     if (GU.view !== "train") { GU.view = "train"; render(); return; }
   }
+  if (UI.tab === "friends" && SO.chat) { SO.chat = null; render(); return; }
   if (UI.tab === "friends" && FR.view !== "feed") { FR.view = "feed"; render(); return; }
   const prev = (UI.tabHist || []).pop();
   setTab(prev && prev !== UI.tab ? prev : "today", true);
@@ -1459,6 +1460,8 @@ UI._lastToday = todayKey();
   syncWakeLock();
   i18nStart();
   syncInit();
+  checkShareHash();
+  checkSocialHash();
 })();
 
 document.addEventListener("change", async e => {

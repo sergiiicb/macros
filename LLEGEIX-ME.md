@@ -59,6 +59,26 @@ service cloud.firestore {
       allow read, delete: if request.auth != null && (resource.data.to == request.auth.uid || resource.data.from == request.auth.uid);
       allow create: if request.auth != null && request.resource.data.from == request.auth.uid;
     }
+    // Avisos (entrenos publicats, aplaudiments, comentaris i missatges): els llegeix i esborra el destinatari;
+    // només li poden escriure els amics que ell ha acceptat
+    match /notis/{uid}/items/{nid} {
+      allow read, delete: if request.auth != null && request.auth.uid == uid;
+      allow create: if request.auth != null && request.resource.data.from == request.auth.uid &&
+        request.auth.uid in get(/databases/$(database)/documents/pub/$(uid)).data.friends;
+    }
+    // Xats privats entre dos usuaris (id = uidA_uidB, ordenats)
+    match /chats/{cid} {
+      allow read: if request.auth != null && request.auth.uid in resource.data.members;
+      allow create: if request.auth != null && request.auth.uid in request.resource.data.members &&
+        request.resource.data.members.size() == 2 && cid == request.resource.data.members[0] + "_" + request.resource.data.members[1];
+      allow update: if request.auth != null && request.auth.uid in resource.data.members && request.resource.data.members == resource.data.members;
+      match /msgs/{mid} {
+        allow read: if request.auth != null && request.auth.uid in get(/databases/$(database)/documents/chats/$(cid)).data.members;
+        allow create: if request.auth != null && request.resource.data.from == request.auth.uid &&
+          request.auth.uid in get(/databases/$(database)/documents/chats/$(cid)).data.members;
+        allow delete: if request.auth != null && resource.data.from == request.auth.uid;
+      }
+    }
   }
 }
 ```

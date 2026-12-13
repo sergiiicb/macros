@@ -74,6 +74,13 @@ const isWork = s => s.t !== "W";
 // RIR real d'una sèrie feta (si no l'has escrit: objectiu de la sèrie; 0 si és F o D)
 const setRIR = s => { const v = numIn(s.rir); if (v != null) return v; if (s.t === "F" || s.t === "D") return 0; const g = numIn(s.grir); return g != null ? g : 0; };
 const setE1 = s => isWork(s) ? e1RM(numIn(s.w) || 0, numIn(s.reps) || 0, setRIR(s)) : 0;
+// Volum d'una sèrie (kg × repes), incloses les baixades d'un drop set. Les baixades no compten per a l'1RM.
+const dropVol = s => (s.drops || []).reduce((t, d) => t + (numIn(d.w) || 0) * (numIn(d.reps) || 0), 0);
+const setVol = s => (numIn(s.w) || 0) * (numIn(s.reps) || 0) + dropVol(s);
+const fullDrops = s => (s.drops || []).filter(d => d.w !== "" || d.reps !== "");
+// Pas de pes per arrodonir les propostes: manuelles de 2 en 2, la resta de 2,5 en 2,5
+const wStep = ex => { const e = exById(ex); return e.eq === "dumbbell" || e.eq === "kettlebells" ? 2 : e.eq === "body only" ? 1 : 2.5; };
+const roundTo = (w, st) => Math.max(st, Math.round(w / st) * st);
 const parseTime = v => { const m = String(v || "").trim().match(/^(\d+)(?::(\d{1,2}))?$/); return m ? (+m[1]) * 60 + (+(m[2] || 0)) : null; };
 
 // Etiquetes de superset: 1, 2a, 2b, 3…
@@ -102,7 +109,7 @@ function exHistory(exId, excludeId, beforeTs) {
   return out.sort((a, b) => (b.s.start || 0) - (a.s.start || 0));
 }
 // ——— rècords (PR): pes màxim, 1RM estimada i volum de l'exercici en una sessió ———
-const itemVolume = it => it.sets.filter(x => x.done && isWork(x)).reduce((t, x) => t + (numIn(x.w) || 0) * (numIn(x.reps) || 0), 0);
+const itemVolume = it => it.sets.filter(x => x.done && isWork(x)).reduce((t, x) => t + setVol(x), 0);
 function prBaseline(exId, s) {
   const h = exHistory(exId, s.id, s.start);
   if (!h.length) return null;                        // la primera vegada no compta com a rècord
@@ -142,7 +149,7 @@ function announcePR(s, i, j) {
   const w = numIn(x.w) || 0, e = setE1(x);
   if (w > oW + 1e-9) msgs.push(`${PR_LABEL.w}: ${fmt1(w)} kg (abans ${fmt1(base.w)})`);
   if (e > oE + 0.05) msgs.push(`${PR_LABEL.e1}: ${fmt1(e)} kg (abans ${fmt1(base.e1)})`);
-  const vNow = itemVolume(it), vBefore = vNow - w * (numIn(x.reps) || 0);
+  const vNow = itemVolume(it), vBefore = vNow - setVol(x);
   if (base.vol > 0 && vNow > base.vol && vBefore <= base.vol) msgs.push(`${PR_LABEL.vol}: ${fmt(vNow)} kg (abans ${fmt(base.vol)})`);
   if (msgs.length) {
     toast("🏆 Rècord! " + msgs.join(" · "));
@@ -159,7 +166,7 @@ function prevPlaceholders(item, sessionId) {
   const rows = item.sets.map(s => s.t === "W" ? pw[cw++] || null : pk[ck++] || null);
   return { date: h.s.date, rows, all: h.it.sets.filter(x => x.done) };
 }
-const setText = (s, kind) => kind === "t" ? (s.time || "—") : `${numIn(s.w) ? fmt1(numIn(s.w)) : "0"}×${s.reps || "—"}`;
+const setText = (s, kind) => kind === "t" ? (s.time || "—") : `${numIn(s.w) ? fmt1(numIn(s.w)) : "0"}×${s.reps || "—"}` + fullDrops(s).map(d => ` ↘${numIn(d.w) ? fmt1(numIn(d.w)) : "0"}×${d.reps || "—"}`).join("");
 
 // ——————————————————— estat de la interfície ———————————————————
 const GU = {
@@ -215,27 +222,30 @@ function afterGymRender() {
 
 // ——————————————————— ENTRENAR: plantilles ———————————————————
 function viewTrainHome() {
-  const T = G().templates;
+  const T = tplList();
   let html = `<section class="card"><h2>Comença</h2>
     <button class="btn primary block" data-g="start-empty">${ICON.plus}Sessió buida</button></section>`;
-  html += `<section class="card"><h2>Plantilles <span class="sub"><button class="btn sm" data-g="tpl-new">${ICON.plus}Nova</button></span></h2>`;
-  if (!T.length) {
-    html += `<div class="empty">Encara no tens plantilles. Crea'n una amb els exercicis, sèries, repeticions i RIR, i després només hauràs de prémer «Comença».</div>`;
-    if (!G().sessions.length) html += `<button class="btn block" data-g="seed">Carrega la meva rutina (dilluns a dissabte)</button>`;
-  }
-  for (const t of T) {
+  html += `<section class="card"><h2>Plantilles <span class="sub">${T.length > 1 ? `<button class="btn sm ${GU.sort ? "primary" : "ghost"}" data-g="tpl-sort">${GU.sort ? "Fet" : "Ordena"}</button>` : ""}<button class="btn sm" data-g="tpl-new">${ICON.plus}Nova</button></span></h2>`;
+  if (!T.length) html += `<div class="empty">Encara no tens plantilles. Crea'n una amb els exercicis, sèries, repeticions i RIR, i després només hauràs de prémer «Comença».</div>`;
+  T.forEach((t, n) => {
     const last = G().sessions.filter(s => s.tpl === t.id).sort((a, b) => b.start - a.start)[0];
-    const nSets = t.items.reduce((n, it) => n + it.sets.filter(isWork).length, 0);
+    const nSets = t.items.reduce((m, it) => m + it.sets.filter(isWork).length, 0);
     html += `<div class="tpl">
-      <div class="grow" data-g="tpl-edit" data-id="${t.id}" role="button">
+      <div class="grow" ${GU.sort ? "" : `data-g="tpl-edit" data-id="${t.id}" role="button"`}>
         <div class="tname" data-nt>${esc(t.name || tr("Sense nom"))}</div>
         <div class="tsub">${t.items.length} exercicis · ${nSets} sèries efectives${last ? ` · últim ${esc(fmtShort(last.date))}` : ""}</div>
-        <div class="tex" data-nt>${esc(t.items.map(i => exName(i.ex)).join(" · "))}</div>
+        ${GU.sort ? "" : `<div class="tex" data-nt>${esc(t.items.map(i => exName(i.ex)).join(" · "))}</div>`}
       </div>
-      <button class="btn primary sm" data-g="start-tpl" data-id="${t.id}">Comença</button>
+      ${GU.sort ? `<div class="row" style="gap:6px"><button class="icon-btn sm mv" data-g="tpl-move" data-id="${t.id}" data-d="-1" ${n === 0 ? "disabled" : ""} aria-label="Amunt">↑</button><button class="icon-btn sm mv" data-g="tpl-move" data-id="${t.id}" data-d="1" ${n === T.length - 1 ? "disabled" : ""} aria-label="Avall">↓</button></div>`
+        : `<button class="btn primary sm" data-g="start-tpl" data-id="${t.id}">Comença</button>`}
     </div>`;
-  }
+  });
   html += `</section>`;
+  html += `<section class="card"><h2>Comparteix</h2>
+    <button class="btn block" data-g="share-claude">📋 Copia per a Claude</button>
+    ${T.length ? `<button class="btn block" data-g="share-link" style="margin-top:8px">🔗 Enllaç amb les meves rutines</button>` : ""}
+    <button class="btn ghost block" data-g="share-import" style="margin-top:8px">Importa rutines d'un enllaç</button>
+    <p class="small faint" style="margin:8px 0 0">«Copia per a Claude» copia les rutines i els entrenos de les últimes 4 setmanes en text per enganxar-lo al xat. L'enllaç afegeix les teves rutines a les de qui l'obri, sense tocar les seves.</p></section>`;
   const recent = [...G().sessions].sort((a, b) => b.start - a.start).slice(0, 3);
   if (recent.length) html += `<h3 class="view-title">Últimes sessions</h3><section class="card">${recent.map(sessionRow).join("")}</section>`;
   return html;
@@ -287,35 +297,19 @@ function sessionFromTemplate(t) {
   return {
     id: uid(), tpl: t ? t.id : null, name: t ? t.name : "Sessió lliure", date: todayKey(), start: Date.now(), end: null, note: t ? t.note || "" : "",
     items: t ? t.items.map(it => ({ id: uid(), ex: it.ex, ss: !!it.ss, rest: +it.rest || 0, note: it.note || "",
-      sets: it.sets.map(s => ({ t: s.t, grir: s.t === "N" ? s.rir : "", goal: s.reps || "", w: "", reps: "", rir: "", time: "", done: false })) })) : [],
+      sets: it.sets.map(s => ({ t: s.t, grir: s.t === "N" ? s.rir : "", goal: s.reps || "", w: "", reps: "", rir: "", time: "", done: false, ...(s.t === "D" ? { drops: [{ w: "", reps: "" }] } : {}) })) })) : [],
   };
 }
 function viewSession() {
   const s = curSession(), editing = !!GU.edit, labels = blockLabels(s.items);
+  const durMin = Math.round(((s.end || s.start) - s.start) / 60000);
   let html = `<section class="card sess-head">
     <input class="input title-in" data-gs-top="name" value="${esc(s.name)}">
-    <div class="small muted" style="margin-top:6px">${esc(fmtLong(s.date))}${editing ? ` · ${fmtDur((s.end || s.start) - s.start)}` : ` · inici ${new Date(s.start).toLocaleTimeString(LOC(), { hour: "2-digit", minute: "2-digit" })}`}</div>
+    <div class="small muted" style="margin-top:6px">${esc(fmtLong(s.date))}${editing ? "" : ` · inici ${new Date(s.start).toLocaleTimeString(LOC(), { hour: "2-digit", minute: "2-digit" })}`}</div>
+    ${editing ? `<label class="field" style="margin:10px 0 0"><span>Durada</span><div class="unit-input"><input class="input num" type="number" inputmode="numeric" min="1" data-gs-dur value="${durMin}"><em>min</em></div></label>`
+      : `<button class="btn sm" data-g="tpl-browse" style="margin-top:10px">📋 Rutines</button>`}
   </section>`;
-  s.items.forEach((it, i) => {
-    const e = exById(it.ex), kind = e.kind, prev = prevPlaceholders(it, s.id), base = prBaseline(it.ex, s);
-    const volPR = base && base.vol > 0 && itemVolume(it) > base.vol;
-    const best = prev.all ? prev.all.filter(isWork).reduce((m, x) => Math.max(m, setE1(x)), 0) : 0;
-    html += `<section class="card ex-card${it.ss ? " ss" : ""}" data-si="${i}">
-      <div class="ex-head">
-        <span class="blk">${labels[i]}</span>
-        <button class="ex-name" data-nt data-g="ex-info" data-id="${esc(it.ex)}">${esc(exName(it.ex))}</button>
-        <button class="icon-btn sm" data-g="si-menu" data-i="${i}" aria-label="Opcions">${ICON.dots}</button>
-      </div>
-      <div class="ex-meta">${it.sets.some(x => x.goal || x.grir) ? `<span>Objectiu: ${esc(targetSummary(it.sets.map(x => ({ t: x.t, rir: x.grir, reps: x.goal }))))}</span>` : ""}${it.rest ? `<span>Descans ${fmtRest(it.rest)}</span>` : ""}</div>
-      ${prev.date ? `<div class="ex-prev">Anterior (${esc(fmtShort(prev.date))}): ${esc(prev.all.map(x => setText(x, kind)).join(" · "))}${best ? ` · RM ≈ ${fmt1(best)} kg` : ""}</div>` : ""}
-      ${it.note ? `<div class="ex-note" data-nt>${esc(it.note)}</div>` : ""}
-      <div class="sset-head ${kind === "t" ? "time" : ""}"><span>Sèrie</span>${kind === "t" ? "<span>Temps</span>" : "<span>kg</span><span>Repes</span><span>RIR</span>"}<span></span></div>
-      ${it.sets.map((x, j) => setRowHTML(x, j, kind, prev.rows[j], base)).join("")}
-      <div class="vol-pr" ${volPR ? "" : "hidden"}>🏆 Rècord de volum en aquest exercici</div>
-      <div class="row" style="margin-top:8px"><button class="btn sm" data-g="ss-add">${ICON.plus}Sèrie</button>
-        ${it.sets.length > 1 ? `<button class="btn sm ghost" data-g="ss-rm-last">Treu l'última</button>` : ""}</div>
-    </section>`;
-  });
+  s.items.forEach((it, i) => { html += cardHTML(s, i, labels); });
   html += `<button class="btn block" data-g="pick" data-mode="session" style="margin-bottom:12px">${ICON.plus}Afegeix exercici</button>
     <label class="field"><span>Notes de la sessió</span><textarea class="input" data-gs-top="note" placeholder="Com t'has trobat, molèsties…">${esc(s.note || "")}</textarea></label>`;
   html += editing
@@ -323,11 +317,33 @@ function viewSession() {
     : `<div class="grid2"><button class="btn danger" data-g="sess-discard">Descarta</button><button class="btn primary" data-g="sess-finish">Finalitza</button></div>`;
   return html;
 }
-function setRowHTML(x, j, kind, pv, base) {
+function cardHTML(s, i, labels) {
+  const it = s.items[i], e = exById(it.ex), kind = e.kind, prev = prevPlaceholders(it, s.id), base = prBaseline(it.ex, s);
+  const volPR = base && base.vol > 0 && itemVolume(it) > base.vol;
+  const best = prev.all ? prev.all.filter(isWork).reduce((m, x) => Math.max(m, setE1(x)), 0) : 0;
+  const hasGoal = it.sets.some(x => x.goal || x.grir);
+  const nextJ = GU.edit ? -1 : it.sets.findIndex(x => !x.done);
+  return `<section class="card ex-card${it.ss ? " ss" : ""}" data-si="${i}">
+      <div class="ex-head">
+        <span class="blk">${(labels || blockLabels(s.items))[i]}</span>
+        <button class="ex-name" data-nt data-g="ex-info" data-id="${esc(it.ex)}">${esc(exName(it.ex))}</button>
+        <button class="icon-btn sm" data-g="si-menu" data-i="${i}" aria-label="Opcions">${ICON.dots}</button>
+      </div>
+      <div class="ex-meta"><button class="goal-link" data-g="goal-open" data-i="${i}">${hasGoal ? `Objectiu: ${esc(targetSummary(it.sets.map(x => ({ t: x.t, rir: x.grir, reps: x.goal }))))}` : "Posa objectius"} ✎</button>${it.rest ? `<span>Descans ${fmtRest(it.rest)}</span>` : ""}</div>
+      ${prev.date ? `<div class="ex-prev">Anterior (${esc(fmtShort(prev.date))}): ${esc(prev.all.map(x => setText(x, kind)).join(" · "))}${best ? ` · RM ≈ ${fmt1(best)} kg` : ""}</div>` : ""}
+      ${it.note ? `<div class="ex-note" data-nt>${esc(it.note)}</div>` : ""}
+      <div class="sset-head ${kind === "t" ? "time" : ""}"><span>Sèrie</span>${kind === "t" ? "<span>Temps</span>" : "<span>kg</span><span>Repes</span><span>RIR</span>"}<span></span></div>
+      ${it.sets.map((x, j) => setRowHTML(x, j, kind, prev.rows[j], base, j === nextJ ? suggestFor(s, i, j) : null, it.ex)).join("")}
+      <div class="vol-pr" ${volPR ? "" : "hidden"}>🏆 Rècord de volum en aquest exercici</div>
+      <div class="row" style="margin-top:8px"><button class="btn sm" data-g="ss-add">${ICON.plus}Sèrie</button>
+        ${it.sets.length > 1 ? `<button class="btn sm ghost" data-g="ss-rm-last">Treu l'última</button>` : ""}</div>
+    </section>`;
+}
+function setRowHTML(x, j, kind, pv, base, sug, exId) {
   const prs = setPRs(x, base);
   const ph = (f, d = "") => pv && pv[f] !== "" && pv[f] != null ? esc(pv[f]) : d;
   const rirPh = x.t === "N" ? (x.grir !== "" && x.grir != null ? esc(x.grir) : "") : x.t === "W" ? "" : "0";
-  return `<div class="sset ${x.done ? "done" : ""} ${kind === "t" ? "time" : ""} ${prs.length ? "pr" : ""}" data-sj="${j}" ${prs.length ? `title="Rècord: ${prs.map(p => PR_LABEL[p]).join(", ")}"` : ""}>
+  let html = `<div class="sgrp" data-sj="${j}"><div class="sset ${x.done ? "done" : ""} ${kind === "t" ? "time" : ""} ${prs.length ? "pr" : ""}" ${prs.length ? `title="Rècord: ${prs.map(p => PR_LABEL[p]).join(", ")}"` : ""}>
     <button class="tag t-${x.t}" data-g="tag-cycle" title="${esc(tagTitle(x))}">${j + 1}<small>${esc(tagLabel({ t: x.t, rir: x.grir }))}</small></button>
     ${kind === "t" ? `<input class="input num" inputmode="text" data-gs="time" value="${esc(x.time)}" placeholder="${ph("time", esc(x.goal || "mm:ss"))}">`
       : `<input class="input num" inputmode="decimal" data-gs="w" value="${esc(x.w)}" placeholder="${ph("w", "kg")}">
@@ -335,15 +351,59 @@ function setRowHTML(x, j, kind, pv, base) {
     <input class="input num" inputmode="numeric" data-gs="rir" value="${esc(x.rir)}" placeholder="${rirPh}" ${x.t === "W" ? "disabled" : ""}>`}
     <button class="chk" data-g="set-done" aria-label="Sèrie feta">${ICON.calc}${prs.length ? `<i class="prb">PR</i>` : ""}</button>
   </div>`;
+  if (x.t === "D" && kind !== "t") {
+    const st = exId ? wStep(exId) : 2;
+    let ref = numIn(x.w) ?? numIn(pv && pv.w);
+    html += (x.drops || []).map((d, k) => {
+      const pd = pv && pv.drops && pv.drops[k];
+      const wph = pd && pd.w !== "" ? esc(pd.w) : ref ? fmt1(roundTo(ref * 0.8, st)) : "kg";
+      ref = numIn(d.w) ?? (pd ? numIn(pd.w) : null) ?? (ref ? roundTo(ref * 0.8, st) : null);
+      return `<div class="sset sdrop ${x.done ? "done" : ""}" data-dk="${k}"><span class="dl" title="Baixada">↘</span>
+        <input class="input num" inputmode="decimal" data-gd="w" value="${esc(d.w)}" placeholder="${wph}">
+        <input class="input num" inputmode="numeric" data-gd="reps" value="${esc(d.reps)}" placeholder="${pd && pd.reps !== "" ? esc(pd.reps) : "—"}">
+        <span></span><button class="rm" data-g="drop-rm" aria-label="Treu la baixada">×</button></div>`;
+    }).join("") + `<button class="link-btn drop-add" data-g="drop-add">+ Baixada</button>`;
+  }
+  if (sug && x.w === "") html += `<div class="sugg">💡 <b class="num">${fmt1(sug.w)} kg</b> × ≈${sug.reps}${sug.rir ? ` · RIR ${sug.rir}` : " · fallo"}${sug.dir ? ` <span class="sdir ${sug.dir}">${sug.dir === "up" ? "↑ puja" : sug.dir === "down" ? "↓ baixa" : "= igual"}</span>` : ""}
+    <button class="link-btn" data-g="sugg-use" data-w="${sug.w}">Posa-la</button></div>`;
+  return html + `</div>`;
 }
-function refreshSetRow(i, j) {
-  const s = curSession(), it = s.items[i], row = $(`[data-si="${i}"] [data-sj="${j}"]`);
-  if (!row) return;
+function refreshCard(i) {
+  const s = curSession(), el = $(`[data-si="${i}"]`);
+  if (el) el.outerHTML = cardHTML(s, i);
+}
+const refreshSetRow = i => refreshCard(i);
+
+// ——— proposta de pes per a la sèrie següent ———
+function goalRange(g) {
+  const m = String(g || "").match(/(\d+)\s*(?:[-–a]\s*(\d+))?/);
+  if (!m) return null;
+  const a = +m[1], b = m[2] ? +m[2] : a;
+  return a > 0 ? { lo: Math.min(a, b), hi: Math.max(a, b) } : null;
+}
+const targetRIR = x => x.t === "F" || x.t === "D" ? 0 : (numIn(x.grir) ?? 1);
+// Referència: l'última sèrie efectiva feta avui (ja porta la fatiga acumulada); si encara no n'has fet cap,
+// la millor 1RM estimada de l'última sessió. Busca el pes més alt que et deixi dins del rang de repes amb el RIR objectiu.
+function suggestFor(s, i, j) {
+  const it = s.items[i], x = it.sets[j];
+  if (!x || x.done || x.t === "W" || exById(it.ex).kind === "t") return null;
+  const g = goalRange(x.goal); if (!g) return null;
+  const today = it.sets.filter((y, k) => k < j && y.done && isWork(y) && setE1(y) > 0);
   const prev = prevPlaceholders(it, s.id);
-  row.outerHTML = setRowHTML(it.sets[j], j, exById(it.ex).kind, prev.rows[j], prBaseline(it.ex, s));
-  const vb = $(`[data-si="${i}"] .vol-pr`), base = prBaseline(it.ex, s);
-  const volPR = base && base.vol > 0 && itemVolume(it) > base.vol;
-  if (vb) vb.hidden = !volPR;
+  let rm = today.length ? setE1(today[today.length - 1]) : 0;
+  if (!rm && prev.all) rm = Math.max(0, ...prev.all.filter(isWork).map(setE1));
+  if (!(rm > 0)) return null;
+  const rir = targetRIR(x), st = wStep(it.ex), aim = (g.lo + g.hi) / 2;
+  const w0 = roundTo(weightFor(rm, aim, rir), st);
+  const reps = w => Math.floor(repsToFailure(rm, w) + 1e-6) - rir;
+  const cands = [w0 + st, w0, w0 - st, w0 - 2 * st].filter(w => w > 0);
+  // Dins del rang, el que queda més a prop del mig (si empaten, el més lleuger: millor quedar-se curt que passar-se)
+  const inR = cands.filter(c => reps(c) >= g.lo && reps(c) <= g.hi).sort((a, b) => Math.abs(reps(a) - aim) - Math.abs(reps(b) - aim) || a - b);
+  const w = inR[0] ?? cands.find(c => reps(c) >= g.lo) ?? cands[cands.length - 1];
+  const r = Math.max(1, reps(w));
+  const ref = today.length ? numIn(today[today.length - 1].w) : numIn(prev.rows[j] && prev.rows[j].w);
+  const dir = ref == null ? null : w > ref + 1e-9 ? "up" : w < ref - 1e-9 ? "down" : "same";
+  return { w, reps: r, rir, dir };
 }
 
 // ——————————————————— temporitzador de descans ———————————————————
@@ -354,6 +414,8 @@ function refreshSetRow(i, j) {
 const BELL_URL = "sounds/bell.mp3";
 let audioCtx = null, bellEl = null, bellBuf = null, bellFallback = null;
 function audioUnlock() {
+  // iPhone: el timbre es barreja amb la música (abaixa el volum un moment) en lloc d'aturar-la
+  try { if (navigator.audioSession && navigator.audioSession.type !== "transient") navigator.audioSession.type = "transient"; } catch (e) {}
   try { audioCtx ||= new (window.AudioContext || window.webkitAudioContext)(); audioCtx.resume(); } catch (e) {}
   try { if (!bellEl) { bellEl = new Audio(BELL_URL); bellEl.preload = "auto"; } } catch (e) {}
   if (!bellBuf && audioCtx) fetch(BELL_URL).then(r => r.arrayBuffer()).then(b => audioCtx.decodeAudioData(b)).then(d => { bellBuf = d; const t = G().active && G().active.timer; if (t && !t.fired) scheduleFallbackBell(t.end); }).catch(() => {});
@@ -377,6 +439,10 @@ function scheduleFallbackBell(endMs) {
 }
 function playBell() {
   if (!bellOn()) return;
+  // A l'iPhone, un <audio> atura la música; Web Audio s'hi barreja
+  if (IS_IOS && audioCtx && bellBuf) {
+    try { audioCtx.resume(); const src = audioCtx.createBufferSource(), g = audioCtx.createGain(); src.buffer = bellBuf; g.gain.value = 0.9; src.connect(g); g.connect(audioCtx.destination); src.start(); return; } catch (e) {}
+  }
   try { if (!bellEl) bellEl = new Audio(BELL_URL); bellEl.currentTime = 0; const p = bellEl.play(); if (p && p.catch) p.catch(() => {}); } catch (e) {}
 }
 // Al final del descans: si l'app és viva abans de la reserva, la cancel·la i fa sonar la campana
@@ -415,32 +481,30 @@ const IS_IOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platfo
 const NOTI = { end: null, last: 0, busy: false };
 const hhmmss = d => new Date(d).toLocaleTimeString(LOC(), { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 async function swReg() { try { return navigator.serviceWorker ? await navigator.serviceWorker.getRegistration() : null; } catch (e) { return null; } }
+// El service worker porta la notificació: compte enrere mentre ets fora de l'app i, en acabar,
+// la canvia per «Descans acabat» amb so i vibració (també amb la pantalla bloquejada, a Android).
+// En tornar a l'app o en començar un altre descans, es tanquen totes.
+const SESSION_TAGS = ["record-session", "record-rest-end"];
 async function closeSessionNoti() {
   NOTI.end = null;
   const reg = await swReg(); if (!reg) return;
-  try { (await reg.getNotifications()).forEach(n => { if (!n.tag || n.tag === NOTI_TAG) n.close(); }); } catch (e) {}
-  try { reg.active && reg.active.postMessage({ type: "close-noti", tag: NOTI_TAG }); } catch (e) {}
+  try { reg.active && reg.active.postMessage({ type: "close-noti" }); } catch (e) {}
+  try { (await reg.getNotifications()).forEach(n => { if (!n.tag || SESSION_TAGS.includes(n.tag)) n.close(); }); } catch (e) {}
 }
+const swAlert = () => notiOK() && !IS_IOS;                  // el SW fa sonar l'avís final (l'iPhone congela el SW)
 async function showRestNoti() {
   if (!notiOK() || NOTI.busy) return;
   const a = G().active, t = a && a.timer, now = Date.now();
-  if (!t || t.end <= now) return;
-  const fresh = NOTI.end !== t.end;                       // descans nou (o canviat amb ±15 s)
-  if (!fresh && (IS_IOS || now - NOTI.last < 1000)) return;
+  if (!t || t.end <= now || NOTI.end === t.end) return;
   NOTI.busy = true;
   try {
-    const reg = await swReg(); if (!reg) return;
-    if (fresh && IS_IOS) await closeSessionNoti();        // a l'iPhone no se substitueixen soles
+    const reg = await swReg(), sw = reg && reg.active; if (!sw) return;
     const nu = nextUp(a);
-    const title = IS_IOS ? `${tr("Descans fins a les")} ${hhmmss(t.end)}` : `${tr("Descans")} ${fmtClock(t.end - now)} · ${tr("fins a les")} ${hhmmss(t.end)}`;
-    await reg.showNotification(title, {
-      body: nu ? `${tr("Següent:")} ${nu}` : tr("Tots els exercicis fets"),
-      tag: NOTI_TAG, icon: "icons/icon-192.png", badge: "icons/badge-96.png",
-      silent: true, renotify: false, data: { url: location.href.split("#")[0] },
-    });
+    sw.postMessage({ type: "rest", end: t.end, ios: IS_IOS, sound: bellOn(),
+      title: tr("Descans"), until: `${tr("fins a les")} ${hhmmss(t.end)}`, iosTitle: `${tr("Descans fins a les")} ${hhmmss(t.end)}`,
+      body: nu ? `${tr("Següent:")} ${nu}` : tr("Tots els exercicis fets"), doneTitle: tr("Descans acabat"), url: location.href.split("#")[0] });
     NOTI.end = t.end; NOTI.last = now;
-    const t2 = G().active && G().active.timer;           // si mentrestant ha acabat o ha canviat, fora
-    if (!t2 || t2.end <= Date.now() || document.visibilityState === "visible") closeSessionNoti();
+    if (swAlert()) cancelFallbackBell();                    // ja sonarà la notificació: sense timbre doble
   } catch (e) {} finally { NOTI.busy = false; }
 }
 function startRest(sec, label) {
@@ -473,8 +537,8 @@ function updateTimerBar() {
     <button class="btn sm primary" data-g="rest-skip">${done ? "D'acord" : "Salta"}</button></div>`;
   if (done && !t.fired) {
     t.fired = true; gymSave();
-    ringRestEnd();
-    closeSessionNoti();
+    if (document.visibilityState === "visible") { ringRestEnd(); closeSessionNoti(); }
+    else if (!swAlert()) ringRestEnd();
     try { navigator.vibrate && navigator.vibrate([250, 120, 250, 120, 400]); } catch (e) {}
   }
 }
@@ -485,7 +549,7 @@ setInterval(() => {
   const el = $("#gym-elapsed"); if (el && G().active) el.textContent = fmtClock(Date.now() - G().active.start);
   if (document.visibilityState !== "visible") {
     const t = G().active && G().active.timer;
-    if (t && t.end > Date.now()) showRestNoti(); else if (NOTI.end) closeSessionNoti();
+    if (t && t.end > Date.now()) showRestNoti();
   }
 }, 250);
 
@@ -501,14 +565,18 @@ async function syncWakeLock() {
 document.addEventListener("visibilitychange", () => {
   if (!gymReady()) return;
   syncWakeLock(); updateTimerBar();
-  if (document.visibilityState === "visible") closeSessionNoti(); else showRestNoti();
+  if (document.visibilityState === "visible") {
+    closeSessionNoti();
+    const t = G().active && G().active.timer;
+    if (t && !t.fired && t.end > Date.now()) scheduleFallbackBell(t.end);
+  } else showRestNoti();
 });
 
 // ——————————————————— fi de sessió ———————————————————
 function cleanSession(s) {
   for (const it of s.items) {
     it.sets = it.sets.filter(x => x.done || x.w !== "" || x.reps !== "" || x.time !== "");
-    for (const x of it.sets) x.done = true;
+    for (const x of it.sets) { x.done = true; if (x.drops) { x.drops = fullDrops(x); if (!x.drops.length) delete x.drops; } }
   }
   s.items = s.items.filter(it => it.sets.length);
   return s;
@@ -520,6 +588,10 @@ function finishSession() {
   const s = cleanSession(a);
   const prs = s.prs = sessionPRs(s);
   s.end = Date.now(); delete s.timer; delete s.upd;
+  // Si t'has oblidat de finalitzar-la, la durada s'acaba a l'última sèrie feta (+2 min)
+  const lastAt = Math.max(0, ...s.items.flatMap(it => it.sets.map(x => x.at || 0)));
+  let trimmed = false;
+  if (lastAt > s.start && s.end - lastAt > 20 * 60000) { s.end = lastAt + 2 * 60000; trimmed = true; }
   cancelFallbackBell(); closeSessionNoti();
   if (!s.items.length) { G().active = null; save(); syncWakeLock(); render(); toast("Sessió buida: no s'ha desat"); return; }
   const sameDay = G().sessions.filter(x => x.date === s.date).length;
@@ -532,10 +604,11 @@ function finishSession() {
   save(); syncWakeLock(); updateTimerBar();
   render();
   showSessionSummary(s, prs, day.type !== before ? day.type : null);
+  if (trimmed) toast(`Durada ajustada a l'última sèrie: ${fmtDur(s.end - s.start)}`);
 }
 function sessionStats(s) {
   let sets = 0, vol = 0;
-  for (const it of s.items) for (const x of it.sets) if (x.done && isWork(x)) { sets++; vol += (numIn(x.w) || 0) * (numIn(x.reps) || 0); }
+  for (const it of s.items) for (const x of it.sets) if (x.done && isWork(x)) { sets++; vol += setVol(x); }
   return { sets, vol, dur: (s.end || Date.now()) - s.start };
 }
 function prList(prs) {
@@ -545,17 +618,24 @@ function prList(prs) {
 function publishFormHTML(s) {
   GU.postPhoto = null;
   return `<section class="card"><h2>Comparteix-ho amb els amics</h2>
-    <label class="photo-pick" id="post-pick"><input type="file" accept="image/*" id="post-file" hidden><span>📷 Afegeix una foto (opcional)</span></label>
+    <div id="post-pick">${photoPickHTML()}</div>
     <textarea class="input" id="post-cap" maxlength="280" placeholder="Com ha anat? (opcional)" style="margin-top:10px"></textarea>
     <div class="grid2" style="margin-top:10px"><button class="btn" data-action="sheet-close">Ara no</button><button class="btn primary" data-g="post-publish" data-id="${s.id}">Publica</button></div>
     <p class="small faint" style="margin:8px 0 0">Només ho veuen els teus amics: exercicis, sèries, pesos i rècords.</p></section>`;
 }
+// Foto del feed: la càmera s'obre directament (capture) o es tria de la galeria
+function photoPickHTML() {
+  return `${GU.postPhoto ? `<img class="post-prev" src="${GU.postPhoto}" alt="">` : ""}
+    <div class="grid2"><label class="btn">📷 ${GU.postPhoto ? "Una altra" : "Fes una foto"}<input type="file" accept="image/*" capture="environment" data-post-file hidden></label>
+    <label class="btn">🖼️ Galeria<input type="file" accept="image/*" data-post-file hidden></label></div>
+    ${GU.postPhoto ? `<button class="link-btn del small" data-g="post-photo-rm">Treu la foto</button>` : `<p class="small faint" style="margin:6px 0 0">Foto opcional.</p>`}`;
+}
 function openPublishSheet(s) { openSheet("Publica l'entrenament", publishFormHTML(s)); }
 document.addEventListener("change", async e => {
-  if (e.target.id !== "post-file" || !e.target.files[0]) return;
+  if (e.target.dataset.postFile == null || !e.target.files[0]) return;
   try {
     GU.postPhoto = await compressImage(e.target.files[0], 1080, 0.72, 600000);
-    $("#post-pick").innerHTML = `<input type="file" accept="image/*" id="post-file" hidden><img src="${GU.postPhoto}" alt=""><span class="small">Toca per canviar-la</span>`;
+    const box = $("#post-pick"); if (box) box.innerHTML = photoPickHTML();
   } catch (err) { toast("No s'ha pogut obrir la imatge"); }
 });
 function showSessionSummary(s, prs, newType) {
@@ -690,7 +770,7 @@ function pickExercise(exId) {
     const s = curSession(), e = exById(exId);
     if (p.mode === "session") {
       const it = itemFromEx(exId);
-      s.items.push({ id: it.id, ex: exId, ss: false, rest: it.rest, note: "", sets: it.sets.map(x => ({ t: x.t, grir: x.t === "N" ? x.rir : "", goal: "", w: "", reps: "", rir: "", time: "", done: false })) });
+      s.items.push({ id: it.id, ex: exId, ss: false, rest: it.rest, note: "", sets: it.sets.map(x => ({ t: x.t, grir: x.t === "N" ? x.rir : "", goal: x.reps || "", w: "", reps: "", rir: "", time: "", done: false })) });
     } else s.items[p.idx].ex = exId;
     gymSave(true);
   }
@@ -703,6 +783,7 @@ function openItemMenu(kind, i) {
   openSheet(`<span data-nt>${esc(exName(it.ex))}</span>`, `
     <div class="menu">
       <button class="btn block" data-g="im" data-op="replace" data-k="${kind}" data-i="${i}">Canvia l'exercici</button>
+      ${kind === "session" ? `<button class="btn block" data-g="goal-open" data-i="${i}">Edita sèries i objectius</button>` : ""}
       ${i > 0 ? `<button class="btn block" data-g="im" data-op="up" data-k="${kind}" data-i="${i}">Mou amunt</button>` : ""}
       ${i < list.length - 1 ? `<button class="btn block" data-g="im" data-op="down" data-k="${kind}" data-i="${i}">Mou avall</button>` : ""}
       ${kind === "session" ? `<label class="field"><span>Descans</span><select class="input" data-g-rest="${i}">${REST_OPTS.map(r => `<option value="${r}" ${+it.rest === r ? "selected" : ""}>${fmtRest(r)}</option>`).join("")}</select></label>
@@ -710,6 +791,101 @@ function openItemMenu(kind, i) {
         ${i > 0 ? `<label class="ss-tog" style="margin-bottom:12px"><input type="checkbox" data-g-ss="${i}" ${it.ss ? "checked" : ""}> Superset amb l'anterior</label>` : ""}` : ""}
       <button class="btn danger block" data-g="im" data-op="del" data-k="${kind}" data-i="${i}">Treu l'exercici</button>
     </div>`);
+}
+
+// ——— editar sèries i objectius d'un exercici durant la sessió (i, si vols, a la plantilla) ———
+function tplItemFor(t, s, i) {
+  // L'exercici i de la sessió correspon a la mateixa aparició de l'exercici a la plantilla
+  const ex = s.items[i].ex, nth = s.items.slice(0, i).filter(x => x.ex === ex).length;
+  return t ? t.items.filter(x => x.ex === ex)[nth] || null : null;
+}
+function openGoalEditor(i) {
+  const s = curSession(), it = s.items[i];
+  const t = !GU.edit && s.tpl ? G().templates.find(x => x.id === s.tpl) : null;
+  GU.ge = { i, rest: +it.rest || 0, tplName: t ? t.name : "", inTpl: !!tplItemFor(t, s, i), toTpl: !!tplItemFor(t, s, i),
+    sets: it.sets.map(x => ({ t: x.t, rir: x.t === "N" ? x.grir || "" : "", reps: x.goal || "", done: !!x.done })) };
+  renderGoalEditor();
+}
+function renderGoalEditor() {
+  const g = GU.ge, s = curSession(), it = s.items[g.i], timed = exById(it.ex).kind === "t";
+  const body = `<p class="small muted" style="margin:-4px 0 10px">Tipus de sèrie, RIR objectiu i rang de repeticions (p. ex. 6-10).</p>
+    <div class="tset-head"><span>Tipus</span><span>RIR</span><span>Repes</span><span></span></div>
+    ${g.sets.map((x, j) => `<div class="tset" data-gej="${j}">
+      <select class="input" data-ge="t">${[["W", "Escalf."], ["N", "RIR"], ["F", "Fallo"], ["D", "Drop"]].map(([k, l]) => `<option value="${k}" ${x.t === k ? "selected" : ""}>${l}</option>`).join("")}</select>
+      <input class="input num" inputmode="numeric" data-ge="rir" value="${esc(x.t === "N" ? x.rir : "")}" ${x.t === "N" ? "" : "disabled"} placeholder="${x.t === "N" ? "–" : ""}">
+      <input class="input num" data-ge="reps" value="${esc(x.reps)}" placeholder="${timed ? "mm:ss" : "8-12"}">
+      ${x.done ? `<span class="small faint" title="Sèrie feta">✓</span>` : `<button class="rm" data-g="ge-rm" aria-label="Treu la sèrie">×</button>`}
+    </div>`).join("")}
+    <div class="row" style="margin:8px 0 12px;flex-wrap:wrap"><button class="btn sm" data-g="ge-add">${ICON.plus}Sèrie</button>
+      <label class="rest-sel"><span>Descans</span><select class="input" data-ge-rest>${REST_OPTS.map(r => `<option value="${r}" ${g.rest === r ? "selected" : ""}>${fmtRest(r)}</option>`).join("")}</select></label></div>
+    ${g.inTpl ? `<label class="ss-tog" style="margin-bottom:12px"><input type="checkbox" data-ge-tpl ${g.toTpl ? "checked" : ""}><span>Desa-ho també a la plantilla «${esc(g.tplName)}»</span></label>` : ""}
+    <button class="btn primary block" data-g="ge-save">Desa</button>`;
+  openSheet(`<span data-nt>${esc(exName(it.ex))}</span>`, body);
+}
+function saveGoalEditor() {
+  const g = GU.ge, s = curSession(), it = s.items[g.i];
+  const old = it.sets, out = [];
+  g.sets.forEach((ns, k) => {
+    const x = old[k] || { w: "", reps: "", rir: "", time: "", done: false };
+    x.t = ns.t; x.grir = ns.t === "N" ? ns.rir : ""; x.goal = ns.reps;
+    if (x.t === "D") x.drops ||= [{ w: "", reps: "" }]; else delete x.drops;
+    out.push(x);
+  });
+  for (let k = g.sets.length; k < old.length; k++) if (old[k].done) out.push(old[k]);   // les sèries fetes no es perden
+  it.sets = out; it.rest = g.rest;
+  if (g.toTpl && g.inTpl) {
+    const t = G().templates.find(x => x.id === s.tpl), ti = tplItemFor(t, s, g.i);
+    if (ti) { ti.sets = g.sets.map(x => ({ t: x.t, rir: x.t === "N" ? x.rir : "", reps: x.reps })); ti.rest = g.rest; t.updated = Date.now(); }
+  }
+  GU.ge = null;
+  if (GU.edit) { closeSheet(); render(); return; }
+  gymSave(true); save(); closeSheet(); render();
+  toast(g.toTpl && g.inTpl ? "Desat a la sessió i a la plantilla" : "Desat a la sessió");
+}
+// Canvis d'una plantilla aplicats a la sessió en curs: només a les sèries que encara no has fet
+function applyTplToSession(t, s) {
+  const seen = {};
+  for (const it of s.items) {
+    const n = seen[it.ex] = (seen[it.ex] || 0) + 1;
+    const ti = t.items.filter(x => x.ex === it.ex)[n - 1];
+    if (!ti) continue;
+    it.rest = +ti.rest || 0; it.note = ti.note || ""; it.ss = !!ti.ss;
+    const out = [];
+    ti.sets.forEach((ts, k) => {
+      const x = it.sets[k] || { w: "", reps: "", rir: "", time: "", done: false };
+      if (!x.done) { x.t = ts.t; x.grir = ts.t === "N" ? ts.rir : ""; x.goal = ts.reps || ""; if (x.t === "D") x.drops ||= [{ w: "", reps: "" }]; else delete x.drops; }
+      out.push(x);
+    });
+    for (let k = ti.sets.length; k < it.sets.length; k++) if (it.sets[k].done) out.push(it.sets[k]);
+    it.sets = out;
+  }
+  // Exercicis nous de la plantilla: s'afegeixen al final
+  const count = {};
+  for (const ti of t.items) {
+    const n = count[ti.ex] = (count[ti.ex] || 0) + 1;
+    if (s.items.filter(x => x.ex === ti.ex).length >= n) continue;
+    s.items.push({ id: uid(), ex: ti.ex, ss: false, rest: +ti.rest || 0, note: ti.note || "",
+      sets: ti.sets.map(x => ({ t: x.t, grir: x.t === "N" ? x.rir : "", goal: x.reps || "", w: "", reps: "", rir: "", time: "", done: false, ...(x.t === "D" ? { drops: [{ w: "", reps: "" }] } : {}) })) });
+  }
+}
+// Rutines a mà mentre entrenes
+function openTplBrowser() {
+  const T = tplList();
+  openSheet("Rutines", T.length ? T.map(t => `<div class="tpl"><div class="grow" data-g="tpl-open" data-id="${t.id}" role="button">
+      <div class="tname" data-nt>${esc(t.name || tr("Sense nom"))}${G().active && G().active.tpl === t.id ? ` <span class="small" style="color:var(--accent)">· en curs</span>` : ""}</div>
+      <div class="tex" data-nt>${esc(t.items.map(it => `${exName(it.ex)} (${it.sets.filter(isWork).length}×${[...new Set(it.sets.filter(isWork).map(x => x.reps).filter(Boolean))].join("/") || "—"})`).join(" · "))}</div></div>
+      <button class="btn sm" data-g="tpl-open" data-id="${t.id}">Obre</button></div>`).join("")
+    + `<p class="small faint" style="margin:10px 0 0">Pots veure-la i editar-la; la sessió en curs continua oberta.</p>` : `<div class="empty">Encara no tens plantilles.</div>`);
+}
+// Ordre de les plantilles (camp «ord», perquè es mantingui en sincronitzar)
+const tplList = () => G().templates.map((t, n) => [t, n]).sort((a, b) => (a[0].ord ?? a[1]) - (b[0].ord ?? b[1]) || a[1] - b[1]).map(x => x[0]);
+function moveTemplate(id, d) {
+  const L = tplList(), k = L.findIndex(t => t.id === id), k2 = k + d;
+  if (k < 0 || k2 < 0 || k2 >= L.length) return;
+  [L[k], L[k2]] = [L[k2], L[k]];
+  const now = Date.now();
+  L.forEach((t, n) => { if (t.ord !== n) { t.ord = n; t.updated = now; } });
+  save(); render();
 }
 
 // ——————————————————— PROGRÉS ———————————————————
@@ -753,7 +929,7 @@ function exSeries(id) {
     const w = it.sets.filter(x => x.done && isWork(x));
     const top = w.reduce((b, x) => setE1(x) > setE1(b || {}) ? x : b, null);
     return { d: s.date, sid: s.id, e1: Math.max(0, ...w.map(setE1)), wmax: Math.max(0, ...w.map(x => numIn(x.w) || 0)),
-      vol: w.reduce((t, x) => t + (numIn(x.w) || 0) * (numIn(x.reps) || 0), 0), reps: Math.max(0, ...w.map(x => numIn(x.reps) || 0)),
+      vol: w.reduce((t, x) => t + setVol(x), 0), reps: Math.max(0, ...w.map(x => numIn(x.reps) || 0)),
       time: Math.max(0, ...w.map(x => parseTime(x.time) || 0)), top, sets: w };
   });
 }
@@ -851,88 +1027,117 @@ function calcRefresh() {
   }</tbody></table></div>`;
 }
 
-// ——————————————————— rutina inicial (opcional) ———————————————————
-function seedRoutine() {
-  const W = (reps) => ({ t: "W", rir: "", reps: String(reps) }), R = (rir, reps) => ({ t: "N", rir: String(rir), reps }), F = reps => ({ t: "F", rir: "", reps }), D = reps => ({ t: "D", rir: "", reps });
-  const rep = (n, f) => Array.from({ length: n }, f);
-  const C = G().custom;
-  const mk = (id, name, pm, sm, kind = "wr", imgOf = null) => { if (!C.some(c => c.id === id)) C.push({ id, name, pm, sm, eq: "other", kind, cat: kind === "t" ? "cardio" : "strength", imgOf, imgs: 0 }); return id; };
-  const sh = mk("c_espatlla3d", "Espatlla 3 direccions (laterals, frontals, manguito)", ["shoulders"], [], "wr", "Side_Lateral_Raise");
-  const qs = "x_quart_esquat_explosiu";
-  const cr = mk("c_canvisritme", "Canvis de ritme", ["quadriceps"], ["hamstrings", "calves"], "t", "Wind_Sprints");
-  const coreJ = mk("c_coreJ", "Circuit de core J (isomètric)", ["abdominals"], ["lower back"], "t", "Plank");
-  const coreE = mk("c_coreE", "Circuit de core E (plegades)", ["abdominals"], [], "t", "Crunches");
-  const av3 = mk("c_avantbrac3d", "Avantbraç 3 direccions", ["forearms"], [], "wr", "Palms-Up_Barbell_Wrist_Curl_Over_A_Bench");
-  const A = G().alias;
-  A["Standing_One-Arm_Cable_Curl"] ||= "Curl bayesià amb politja";
-  A["Reverse_Barbell_Preacher_Curls"] ||= "Avantbraç invers al banc predicador";
-  const I = (ex, sets, rest, o = {}) => ({ id: uid(), ex, sets, rest, ss: !!o.ss, note: o.note || "" });
-  const N = reps => ({ t: "N", rir: "", reps });
-  const T = [
-    ["Cames explosiu (dilluns)", [
-      I(sh, [W(8)], 0),
-      I("Hang_Snatch", [W(10), ...rep(4, () => R(3, "2-4"))], 180, { note: "Escalfament ~40%" }),
-      I("Split_Jerk", rep(3, () => R(3, "7")), 120, { note: "3 per cama + 1 push jerk" }),
-      I("Split_Jump", rep(3, () => N("6-8/cama")), 120, { ss: true }),
-      I(qs, rep(3, () => R(3, "5-6")), 120),
-      I("Stiff-Legged_Dumbbell_Deadlift", rep(3, () => R(1, "8-12")), 120, { ss: true }),
-      I("Seated_Leg_Curl", [R(1, "10-12"), R(1, "10-12"), F("10-12")], 120, { ss: true }),
-      I(cr, [N("19:30")], 0),
-    ]],
-    ["Esquena + tríceps (dimarts)", [
-      I(sh, [W(10)], 0),
-      I("Bent_Over_Barbell_Row", [W(10), R(2, "8-12"), R(1, "8-12"), R(1, "8-12")], 120, { note: "Escalfament ~50%" }),
-      I("One_Arm_Lat_Pulldown", [R(2, "10-12"), R(1, "10-12"), F("10-12")], 120),
-      I("Seated_Cable_Rows", [R(1, "8-12"), F("8-12"), D("8-12")], 120),
-      I("Wide-Grip_Lat_Pulldown", [R(2, "8-12"), R(1, "8-12"), R(1, "8-12"), F("8-12")], 120, { note: "O pull ups" }),
-      I("Triceps_Pushdown", [R(1, "8-12"), F("8-12"), D("8-12")], 90),
-      I("Standing_Low-Pulley_One-Arm_Triceps_Extension", [R(1, "10-12"), F("10-12"), D("10-12")], 90),
-      I("Reverse_Grip_Triceps_Pushdown", [R(1, "12-15"), R(1, "12-15"), F("12-15")], 90),
-    ]],
-    ["Pectoral + bíceps (dimecres)", [
-      I(sh, [W(10)], 0),
-      I("Incline_Dumbbell_Press", [W(12), R(2, "6-10"), R(1, "6-10"), F("6-10"), D("6-10")], 180, { note: "Escalfament ~60%" }),
-      I("Decline_Dumbbell_Bench_Press", [R(2, "8-12"), R(1, "8-12"), F("8-12")], 150),
-      I("Cable_Crossover", [R(1, "10-15"), R(1, "10-15"), F("10-15")], 90),
-      I("Side_Lateral_Raise", [R(1, "12-20"), R(1, "12-20"), F("12-20")], 60),
-      I("Incline_Dumbbell_Curl", [W(8), R(1, "8-12"), R(1, "8-12"), F("8-12")], 90, { note: "Escalfament ~50%" }),
-      I("Dumbbell_Bicep_Curl", [R(1, "8-10"), F("8-10")], 90),
-      I("Hammer_Curls", [R(1, "8-10"), F("8-10")], 90, { ss: true }),
-      I(coreJ, [N("circuit")], 0),
-    ]],
-    ["Cames pesat (dijous)", [
-      I("x_salt_horitzontal_pausa", rep(3, () => N("3-5")), 90),
-      I("Barbell_Full_Squat", [W(5), W(3), R(2, "6-8"), F("6-8"), F("6-8")], 180, { note: "Escalfament 55-65% · 75-85%" }),
-      I("Hack_Squat", [R(2, "8-12"), R(1, "8-12"), F("8-12"), F("8-12")], 180, { note: "Peus amunt a la plataforma" }),
-      I("Ball_Leg_Curl", rep(3, () => R(1, "12-15")), 60, { note: "A 3×15 amb RIR 1 → passa a unilateral" }),
-      I("Standing_Calf_Raises", [R(1, "10-15"), R(1, "10-15"), F("10-15")], 90, { ss: true }),
-      I("Leg_Extensions", [R(1, "10-12"), F("10-12"), D("10-12")], 0),
-      I("Dumbbell_Lunges", rep(3, () => R(2, "7-8/cama")), 150, { ss: true, note: "Pes per costat" }),
-      I("Seated_Calf_Raise", [R(1, "12-20"), R(1, "12-20"), F("12-20")], 90),
-    ]],
-    ["Espatlla + torso (divendres)", [
-      I(sh, [W(10)], 0),
-      I("Standing_Military_Press", [W(10), R(2, "6-10"), R(1, "6-10"), R(1, "6-10")], 150, { note: "Escalfament ~50%" }),
-      I("Barbell_Bench_Press_-_Medium_Grip", [W(10), R(2, "6-10"), R(1, "6-10"), R(1, "6-10")], 90, { note: "Escalfament ~50%" }),
-      I("Lying_T-Bar_Row", [R(1, "8-12"), R(1, "8-12"), F("8-12")], 90, { ss: true }),
-      I("Side_Lateral_Raise", [R(1, "12-20"), R(1, "12-20"), R(1, "12-20"), F("12-20")], 60),
-      I("Reverse_Machine_Flyes", [R(1, "12-20"), R(1, "12-20"), F("12-20")], 60, { ss: true }),
-      I("Face_Pull", rep(3, () => R(1, "12-15")), 90),
-      I(coreE, [N("circuit")], 0),
-    ]],
-    ["Braços + avantbraç (dissabte)", [
-      I(sh, [W(10)], 0),
-      I("EZ-Bar_Curl", [R(1, "8-12"), R(1, "8-12"), F("8-12")], 90),
-      I("EZ-Bar_Skullcrusher", [R(1, "8-12"), R(1, "8-12"), F("8-12")], 90, { ss: true }),
-      I("Standing_One-Arm_Cable_Curl", [R(1, "10-15/braç"), R(1, "10-15/braç"), F("10-15/braç")], 60),
-      I("Standing_Low-Pulley_Deltoid_Raise", [R(1, "12-20/braç"), R(1, "12-20/braç"), F("12-20/braç")], 60, { ss: true }),
-      I(av3, [N("16"), N("13"), N("10")], 60, { note: "+1 repe per pausa" }),
-      I("Reverse_Barbell_Preacher_Curls", [R(1, "15-20"), R(1, "15-20"), F("15-20")], 60, { ss: true }),
-    ]],
-  ];
-  for (const [name, items] of T) { items.forEach(it => it.note = tr(it.note)); G().templates.push({ id: uid(), name: tr(name), note: "", items, updated: Date.now() }); }
-  save(); render();
-  toast("Rutina carregada: revisa-la i edita el que calgui");
+// ——————————————————— COMPARTIR: text per a Claude i enllaç de rutines ———————————————————
+const setCode = x => x.t === "W" ? "W" : x.t === "F" ? "F" : x.t === "D" ? "D" : `R${setRIR(x)}`;
+function sessionLines(s) {
+  const L = [];
+  s.items.forEach(it => {
+    const k = exById(it.ex).kind, done = it.sets.filter(x => x.done || x.w !== "" || x.reps !== "" || x.time);
+    if (!done.length) return;
+    L.push(`- ${exName(it.ex)}: ${done.map(x => `${setCode(x)} ${setText(x, k)}`).join(" · ")}${it.note ? ` (${it.note})` : ""}`);
+  });
+  return L;
+}
+function claudeText() {
+  const L = [`# Rècord: rutines i entrenos (${fmtLong(todayKey())})`,
+    "Llegenda: W escalfament · R1 = sèrie a RIR 1 · F fallo · D drop set (↘ baixades sense descans) · kg×repes."];
+  const T = tplList();
+  L.push("", `## Plantilles (${T.length})`);
+  for (const t of T) {
+    L.push("", `### ${t.name || "Sense nom"}`);
+    if (t.note) L.push(`Nota: ${t.note}`);
+    const lb = blockLabels(t.items);
+    t.items.forEach((it, n) => L.push(`${lb[n]}. ${exName(it.ex)}: ${targetSummary(it.sets)} · descans ${fmtRest(+it.rest || 0)}${it.ss ? " · superset amb l'anterior" : ""}${it.note ? ` · ${it.note}` : ""}`));
+  }
+  const a = G().active;
+  if (a) { L.push("", `## Sessió en curs: ${a.name} (${fmtClock(Date.now() - a.start)})`, ...sessionLines(a)); }
+  const from = addDays(todayKey(), -27);
+  const ss = G().sessions.filter(s => s.date >= from).sort((x, y) => x.start - y.start);
+  L.push("", `## Entrenos de les últimes 4 setmanes (${ss.length})`);
+  for (const s of ss) {
+    const st = sessionStats(s);
+    L.push("", `### ${fmtShort(s.date)} · ${s.name} · ${fmtDur(st.dur)} · ${st.sets} sèries · ${fmt(st.vol)} kg`, ...sessionLines(s));
+    if (s.note) L.push(`Notes: ${s.note}`);
+  }
+  return L.join("\n");
+}
+async function copyText(text, okMsg) {
+  try { await navigator.clipboard.writeText(text); toast(okMsg); return true; }
+  catch (e) {
+    openSheet("Copia el text", `<textarea class="input" id="copy-box" rows="12" readonly>${esc(text)}</textarea><p class="small faint">Mantén premut per seleccionar-ho tot i copiar-ho.</p>`);
+    const b = $("#copy-box"); if (b) { b.focus(); b.select(); }
+    return false;
+  }
+}
+const copyForClaude = () => copyText(claudeText(), "Copiat: enganxa'l al xat amb Claude");
+
+// Rutines empaquetades (plantilles + exercicis propis + noms personalitzats que fan servir)
+function tplPayload(list) {
+  const ids = new Set(list.flatMap(t => t.items.map(i => i.ex)));
+  return { v: 1, from: SYNC.user || S.profile.name || "",
+    t: list.map(t => ({ name: t.name || "", note: t.note || "", items: t.items.map(it => ({ ex: it.ex, ss: !!it.ss, rest: +it.rest || 0, note: it.note || "",
+      sets: it.sets.map(x => ({ t: x.t, rir: x.rir || "", reps: x.reps || "" })) })) })),
+    c: G().custom.filter(c => ids.has(c.id)), a: Object.fromEntries(Object.entries(G().alias).filter(([k]) => ids.has(k))) };
+}
+const b64u = bytes => { let s = ""; for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000)); return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, ""); };
+const unb64u = str => { const s = atob(str.replace(/-/g, "+").replace(/_/g, "/")); const b = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) b[i] = s.charCodeAt(i); return b; };
+async function packPayload(o) {
+  const bytes = new TextEncoder().encode(JSON.stringify(o));
+  if (window.CompressionStream) {
+    try { return "z" + b64u(new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(new CompressionStream("deflate-raw"))).arrayBuffer())); } catch (e) {}
+  }
+  return "j" + b64u(bytes);
+}
+async function unpackPayload(str) {
+  const kind = str[0], bytes = unb64u(str.slice(1));
+  const raw = kind === "z" ? new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream("deflate-raw"))).arrayBuffer()) : bytes;
+  return JSON.parse(new TextDecoder().decode(raw));
+}
+async function shareTemplatesLink() {
+  const T = tplList(); if (!T.length) return toast("Encara no tens plantilles");
+  const url = `${location.origin}${location.pathname}#rutines=${await packPayload(tplPayload(T))}`;
+  const text = `${S.profile.name || SYNC.user || "Un amic"} t'envia ${T.length} rutines de Rècord. Obre l'enllaç per afegir-les a les teves:`;
+  if (navigator.share) { try { await navigator.share({ title: "Rutines de Rècord", text, url }); return; } catch (e) { if (e && e.name === "AbortError") return; } }
+  copyText(url, "Enllaç copiat");
+}
+async function payloadFromLink(link) {
+  const m = String(link || "").match(/#rutines=([A-Za-z0-9_-]+)/);
+  if (!m) throw new Error("link");
+  return unpackPayload(m[1]);
+}
+async function importFromPrompt() {
+  const link = prompt(tr("Enganxa l'enllaç de les rutines:"));
+  if (!link) return;
+  try { openImportSheet(await payloadFromLink(link)); } catch (e) { toast("Aquest enllaç no conté rutines"); }
+}
+async function checkShareHash() {
+  if (!location.hash.startsWith("#rutines=")) return;
+  const link = location.hash;
+  try { history.replaceState(history.state, "", location.pathname + location.search); } catch (e) {}
+  try { openImportSheet(await payloadFromLink(link)); } catch (e) { toast("L'enllaç de rutines no és vàlid"); }
+}
+function openImportSheet(o) {
+  if (!o || !Array.isArray(o.t) || !o.t.length) return toast("No hi ha cap rutina per importar");
+  GU.imp = o;
+  openSheet("Rutines compartides", `<p class="small muted" style="margin:-4px 0 10px">${o.from ? `De <b data-nt>${esc(o.from)}</b> · ` : ""}${o.t.length} rutines. S'afegiran a les teves; no se'n substitueix cap.</p>
+    ${o.t.map(t => `<div class="tpl"><div class="grow"><div class="tname" data-nt>${esc(t.name || tr("Sense nom"))}</div>
+      <div class="tex" data-nt>${esc(t.items.map(it => (o.a && o.a[it.ex]) || (o.c || []).find(c => c.id === it.ex)?.name || exName(it.ex)).join(" · "))}</div></div></div>`).join("")}
+    <div class="grid2" style="margin-top:12px"><button class="btn" data-action="sheet-close">Cancel·la</button><button class="btn primary" data-g="imp-do">Afegeix-les</button></div>`);
+}
+function importPayload(o) {
+  for (const c of o.c || []) if (c && c.id && !G().custom.some(x => x.id === c.id)) G().custom.push(clone(c));
+  for (const [k, v] of Object.entries(o.a || {})) if (!G().alias[k]) G().alias[k] = v;
+  const L = G().templates, names = new Set(L.map(t => (t.name || "").toLowerCase()));
+  let ord = L.length ? Math.max(...L.map((x, n) => x.ord ?? n)) + 1 : 0;
+  const now = Date.now();
+  for (const t of o.t) {
+    let name = t.name || "Rutina";
+    if (names.has(name.toLowerCase()) && o.from) name += ` (${o.from})`;
+    L.push({ id: uid(), name, note: t.note || "", ord: ord++, updated: now, from: o.from || "",
+      items: t.items.map(it => ({ id: uid(), ex: it.ex, ss: !!it.ss, rest: +it.rest || 0, note: it.note || "", sets: it.sets.map(x => ({ t: x.t, rir: x.t === "N" ? x.rir || "" : "", reps: x.reps || "" })) })) });
+  }
+  save();
+  return o.t.length;
 }
 
 // ——————————————————— esdeveniments ———————————————————
@@ -954,20 +1159,24 @@ function gymClick(e) {
       if (!t.items.length) { toast("Afegeix almenys un exercici"); break; }
       t.updated = Date.now();
       const L = G().templates, k = L.findIndex(x => x.id === t.id);
-      if (k >= 0) L[k] = t; else L.push(t);
-      GU.tpl = null; save(); render(); toast("Plantilla desada"); break;
+      if (k >= 0) L[k] = t; else { t.ord = L.length ? Math.max(...L.map((x, n) => x.ord ?? n)) + 1 : 0; L.push(t); }
+      GU.tpl = null; save();
+      const act = G().active;
+      if (act && act.tpl === t.id && confirm("Aplicar els canvis a la sessió en curs? (només a les sèries que encara no has fet)")) { applyTplToSession(t, act); gymSave(true); }
+      render(); toast("Plantilla desada"); break;
     }
     case "tpl-dup": { const t = clone(GU.tpl); t.id = uid(); t.name += " (còpia)"; t.updated = Date.now(); G().templates.push(t); GU.tpl = null; save(); render(); toast("Plantilla duplicada"); break; }
     case "tpl-del": if (confirm("Eliminar la plantilla? L'historial no canvia.")) { G().templates = G().templates.filter(t => t.id !== GU.tpl.id); GU.tpl = null; save(); render(); } break;
     case "ts-add": { const it = GU.tpl.items[+ti.dataset.ti]; it.sets.push(newTplSet(it.sets[it.sets.length - 1])); render(); break; }
     case "ts-rm": { const it = GU.tpl.items[+ti.dataset.ti]; it.sets.splice(+tj.dataset.tj, 1); render(); break; }
     case "ti-menu": openItemMenu("tpl", +a.dataset.i); break;
-    case "seed": seedRoutine(); break;
     // sessió
     case "start-empty": case "start-tpl": {
       if (G().active) { toast("Ja tens una sessió en curs"); break; }
       const t = g === "start-tpl" ? G().templates.find(x => x.id === a.dataset.id) : null;
       G().active = sessionFromTemplate(t); GU.view = "train";
+      // Tantes baixades com l'última vegada
+      for (const it of G().active.items) { const pv = prevPlaceholders(it, G().active.id).rows; it.sets.forEach((x, j) => { const n = pv[j] && pv[j].drops ? pv[j].drops.length : 0; if (x.drops) while (x.drops.length < n) x.drops.push({ w: "", reps: "" }); }); }
       audioUnlock(); askNotiPermission();
       save(); syncWakeLock(); render(); window.scrollTo({ top: 0 });
       if (!t) openPicker("session");
@@ -977,16 +1186,18 @@ function gymClick(e) {
     case "tag-cycle": {
       const it = s.items[+si.dataset.si], x = it.sets[+sj.dataset.sj];
       const order = ["W", "N", "F", "D"]; x.t = order[(order.indexOf(x.t) + 1) % 4];
+      if (x.t === "D") x.drops ||= [{ w: "", reps: "" }]; else delete x.drops;
       gymSave(); refreshSetRow(+si.dataset.si, +sj.dataset.sj); break;
     }
     case "set-done": {
       const i = +si.dataset.si, j = +sj.dataset.sj, it = s.items[i], x = it.sets[j];
       x.done = !x.done;
-      if (x.done) s.lastI = i;
+      if (x.done) { s.lastI = i; x.at = Date.now(); } else delete x.at;
       audioUnlock();
       if (x.done) {
         const pv = prevPlaceholders(it, s.id).rows[j];
         if (pv) { if (x.w === "") x.w = pv.w ?? ""; if (x.reps === "") x.reps = pv.reps ?? ""; if (x.time === "") x.time = pv.time ?? ""; }
+        if (pv && pv.drops && x.drops) x.drops.forEach((d, k) => { const pd = pv.drops[k]; if (pd && d.w === "" && d.reps === "") { d.w = pd.w ?? ""; d.reps = pd.reps ?? ""; } });
         // Descans de l'exercici (en un superset, posa 0 al primer per encadenar-lo amb el següent)
         if (!GU.edit) startRest(+it.rest || 0, exName(it.ex));
         announcePR(s, i, j);
@@ -995,9 +1206,25 @@ function gymClick(e) {
     }
     case "ss-add": {
       const it = s.items[+si.dataset.si], last = it.sets[it.sets.length - 1] || { t: "N", grir: "", goal: "" };
-      it.sets.push({ t: last.t === "W" ? "N" : last.t, grir: last.grir, goal: last.goal, w: last.w, reps: "", rir: "", time: "", done: false });
+      const t = last.t === "W" ? "N" : last.t;
+      it.sets.push({ t, grir: last.grir, goal: last.goal, w: last.w, reps: "", rir: "", time: "", done: false, ...(t === "D" ? { drops: [{ w: "", reps: "" }] } : {}) });
       gymSave(true); render(); break;
     }
+    case "drop-add": { const x = s.items[+si.dataset.si].sets[+sj.dataset.sj]; (x.drops ||= []).push({ w: "", reps: "" }); gymSave(true); refreshCard(+si.dataset.si); break; }
+    case "drop-rm": { const x = s.items[+si.dataset.si].sets[+sj.dataset.sj]; x.drops.splice(+a.closest("[data-dk]").dataset.dk, 1); gymSave(true); refreshCard(+si.dataset.si); break; }
+    case "sugg-use": { const x = s.items[+si.dataset.si].sets[+sj.dataset.sj]; x.w = a.dataset.w; gymSave(); refreshCard(+si.dataset.si); break; }
+    case "goal-open": openGoalEditor(+a.dataset.i); break;
+    case "ge-add": { const L = GU.ge.sets; L.push({ ...(L[L.length - 1] || { t: "N", rir: "1", reps: "8-12" }) }); renderGoalEditor(); break; }
+    case "ge-rm": GU.ge.sets.splice(+a.closest("[data-gej]").dataset.gej, 1); renderGoalEditor(); break;
+    case "ge-save": saveGoalEditor(); break;
+    case "tpl-browse": openTplBrowser(); break;
+    case "tpl-open": GU.tpl = clone(G().templates.find(t => t.id === a.dataset.id)); closeSheet(); render(); window.scrollTo({ top: 0 }); break;
+    case "tpl-sort": GU.sort = !GU.sort; render(); break;
+    case "tpl-move": moveTemplate(a.dataset.id, +a.dataset.d); break;
+    case "share-claude": copyForClaude(); break;
+    case "share-link": shareTemplatesLink(); break;
+    case "share-import": importFromPrompt(); break;
+    case "imp-do": { const n = importPayload(GU.imp); GU.imp = null; closeSheet(); GU.view = "train"; if (UI.tab !== "gym") setTab("gym"); else render(); toast(`${n} rutines afegides`); break; }
     case "ss-rm-last": { const it = s.items[+si.dataset.si]; it.sets.pop(); gymSave(true); render(); break; }
     case "rest-add": { const t = G().active && G().active.timer; if (t) { t.end += +a.dataset.v * 1000; t.total = Math.max(1, t.total + +a.dataset.v); t.fired = false; scheduleFallbackBell(t.end); gymSave(); updateTimerBar(); } break; }
     case "rest-skip": if (G().active) { G().active.timer = null; cancelFallbackBell(); closeSessionNoti(); gymSave(); updateTimerBar(); } break;
@@ -1025,6 +1252,7 @@ function gymClick(e) {
         .catch(err => { console.error(err); a.disabled = false; a.textContent = tr("Publica"); toast("No s'ha pogut publicar"); });
       break;
     }
+    case "post-photo-rm": { GU.postPhoto = null; const box = $("#post-pick"); if (box) box.innerHTML = photoPickHTML(); break; }
     case "post-open": { const ps = G().sessions.find(x => x.id === a.dataset.id); if (ps) { closeSheet(); openPublishSheet(ps); } break; }
     case "post-remove": { const ps = G().sessions.find(x => x.id === a.dataset.id); if (ps && confirm("Treure aquest entrenament del feed?")) { unpublishSession(ps).then(() => { closeSheet(); toast("Tret del feed"); }); } break; }
     case "sess-edit": {
@@ -1100,6 +1328,13 @@ function gymInput(e) {
     s.items[i].sets[j][el.dataset.gs] = el.value.trim();
     gymSave(); return true;
   }
+  if (el.dataset.gd) {
+    const s = curSession(), i = +el.closest("[data-si]").dataset.si, j = +el.closest("[data-sj]").dataset.sj, k = +el.closest("[data-dk]").dataset.dk;
+    s.items[i].sets[j].drops[k][el.dataset.gd] = el.value.trim();
+    gymSave(); return true;
+  }
+  if (el.dataset.gsDur != null) { const s = curSession(), m = parseInt(el.value, 10); if (m > 0) s.end = s.start + m * 60000; return true; }
+  if (el.dataset.ge) { GU.ge.sets[+el.closest("[data-gej]").dataset.gej][el.dataset.ge] = el.value.trim(); return true; }
   if (el.dataset.gsTop) { curSession()[el.dataset.gsTop] = el.value; gymSave(); return true; }
   if (el.dataset.gt) { GU.tpl[el.dataset.gt] = el.value; return true; }
   if (el.dataset.gts && el.tagName === "INPUT") { GU.tpl.items[+el.closest("[data-ti]").dataset.ti].sets[+el.closest("[data-tj]").dataset.tj][el.dataset.gts] = el.value.trim(); return true; }
@@ -1118,6 +1353,13 @@ function gymInput(e) {
 }
 function gymChange(e) {
   const el = e.target;
+  if (el.dataset.ge === "t") {
+    const st = GU.ge.sets[+el.closest("[data-gej]").dataset.gej];
+    st.t = el.value; if (st.t === "N" && !st.rir) st.rir = "1"; if (st.t !== "N") st.rir = "";
+    renderGoalEditor(); return true;
+  }
+  if (el.dataset.geTpl != null) { GU.ge.toTpl = el.checked; return true; }
+  if (el.dataset.geRest != null) { GU.ge.rest = +el.value; return true; }
   if (el.dataset.gts === "t") {
     const it = GU.tpl.items[+el.closest("[data-ti]").dataset.ti], st = it.sets[+el.closest("[data-tj]").dataset.tj];
     st.t = el.value; if (st.t === "N" && !st.rir) st.rir = "1"; if (st.t !== "N") st.rir = "";

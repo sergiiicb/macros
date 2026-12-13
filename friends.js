@@ -180,9 +180,12 @@ const avatarHTML = (p, size = 40) => p && p.avatar
   ? `<img class="av" src="${esc(p.avatar)}" alt="" style="width:${size}px;height:${size}px">`
   : `<span class="av ph" style="width:${size}px;height:${size}px;font-size:${Math.round(size * 0.42)}px">${esc(((p && (p.name || p.user)) || "?").slice(0, 1).toUpperCase())}</span>`;
 function viewFriendsTab() {
-  let html = `<div class="seg" style="margin:6px 0 12px">${[["feed", "Feed"], ["rank", "Classificació"], ["list", "Amics"]].map(([k, l]) => `<button class="${FR.view === k ? "on" : ""}" data-fr="view" data-v="${k}">${l}${k === "list" && FR.incoming.length ? ` <span class="dot-n">${FR.incoming.length}</span>` : ""}</button>`).join("")}</div>`;
+  if (SYNC.state === "in" && FR.view === "chat" && SO.chat) return viewChat();
+  const nChat = SYNC.state === "in" ? unreadChats() : 0;
+  let html = `<div class="seg" style="margin:6px 0 12px">${[["feed", "Feed"], ["chat", "Xats"], ["rank", "Rànquing"], ["list", "Amics"]].map(([k, l]) => `<button class="${FR.view === k ? "on" : ""}" data-fr="view" data-v="${k}">${l}${k === "list" && FR.incoming.length ? ` <span class="dot-n">${FR.incoming.length}</span>` : k === "chat" && nChat ? ` <span class="dot-n">${nChat}</span>` : ""}</button>`).join("")}</div>`;
   if (SYNC.state !== "in") return html + viewFriends();
   if (FR.view === "feed") return html + viewFeed();
+  if (FR.view === "chat") return html + viewChats();
   if (FR.view === "rank") return html + leaderboardHTML();
   return html + viewFriends();
 }
@@ -245,7 +248,7 @@ function leaderboardHTML() {
 document.addEventListener("click", e => {
   const a = e.target.closest("[data-fr]"); if (!a) return;
   const k = a.dataset.fr;
-  if (k === "view") { FR.view = a.dataset.v; render(); window.scrollTo({ top: 0 }); if (FR.view === "feed") feedLoad(); else friendsLoad(); }
+  if (k === "view") { FR.view = a.dataset.v; SO.chat = null; render(); window.scrollTo({ top: 0 }); if (FR.view === "feed") feedLoad(); else friendsLoad(); if (FR.view === "chat") socialPoll(true); }
   else if (k === "kudos") feedKudos(a.dataset.uid, a.dataset.id);
   else if (k === "more") { FR.feedLimit += 10; feedLoad(true); }
   else if (k === "open") { FR.open[a.dataset.id] = !FR.open[a.dataset.id]; frRender(); }
@@ -285,6 +288,7 @@ async function publishSession(s, photo, caption) {
   const data = postFromSession(s, photo, caption);
   await FB.setDoc(postRef(SYNC.uid, s.id), { ...data, ts: FB.serverTimestamp(), kudos: [] });
   s.posted = true; save();
+  notifyFriendsPost(s, data).catch(e => console.warn(e));
   FR.feedLoaded = false;
   return true;
 }
@@ -321,7 +325,7 @@ async function feedKudos(uid, id) {
   const has = (p.kudos || []).includes(SYNC.uid);
   p.kudos = has ? p.kudos.filter(x => x !== SYNC.uid) : [...(p.kudos || []), SYNC.uid];
   frRender();
-  try { await FB.updateDoc(postRef(uid, id), { kudos: has ? FB.arrayRemove(SYNC.uid) : FB.arrayUnion(SYNC.uid) }); }
+  try { await FB.updateDoc(postRef(uid, id), { kudos: has ? FB.arrayRemove(SYNC.uid) : FB.arrayUnion(SYNC.uid) }); if (!has) notifyUser(uid, { type: "kudos", pid: id, puid: uid, title: p.title }); }
   catch (e) { console.warn(e); toast("No s'ha pogut fer"); }
 }
 // Noms del feed a l'idioma de qui ho mira (els exercicis de la base de dades i els de la rutina carregada)
@@ -530,6 +534,7 @@ async function commentSend(key) {
     await FB.setDoc(ref, { uid: SYNC.uid, user: SYNC.user, text, ts: FB.serverTimestamp() });
     try { await FB.updateDoc(postRef(p.uid, p.id), { nc: FB.increment(1) }); } catch (e) { console.warn(e); }
     p.nc = (p.nc || 0) + 1; FR.cmDraft[key] = "";
+    notifyUser(p.uid, { type: "comment", pid: p.id, puid: p.uid, title: p.title, text: text.slice(0, 140) });
     (FR.cm[key] ||= []).push({ id: ref.id, uid: SYNC.uid, user: SYNC.user, text, ts: { toMillis: () => Date.now() } });
     frRender();
     const again = document.getElementById("cm-in-" + key); if (again) again.focus();
