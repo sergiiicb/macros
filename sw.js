@@ -1,11 +1,12 @@
 // Service worker: l'app funciona sense connexió un cop oberta per primer cop.
-const VERSION = "macros-v22";
+const VERSION = "macros-v23";
 const SHELL = ["./", "index.html", "styles.css", "app.js", "core.js", "foods.js", "gym-db.js", "gym.js", "sync.js", "friends.js", "social.js", "i18n.js", "firebase-config.js",
   "lib/firebase-app.js", "lib/firebase-auth.js", "lib/firebase-firestore-lite.js", "manifest.webmanifest",
   "icons/icon-192.png", "icons/icon-512.png", "icons/badge-96.png", "sounds/bell.mp3", "icons/apple-touch-icon.png"];
 
 self.addEventListener("install", e => {
-  e.waitUntil(caches.open(VERSION).then(c => c.addAll(SHELL)).then(() => self.skipWaiting()));
+  // cache:"reload": baixa els fitxers del servidor, no de la memòria del navegador (evita barrejar versions)
+  e.waitUntil(caches.open(VERSION).then(c => c.addAll(SHELL.map(u => new Request(u, { cache: "reload" })))).then(() => self.skipWaiting()));
 });
 self.addEventListener("activate", e => {
   e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== VERSION && k !== "macros-cdn" && k !== "gym-img").map(k => caches.delete(k)))).then(() => self.clients.claim()));
@@ -14,11 +15,25 @@ self.addEventListener("fetch", e => {
   const url = new URL(e.request.url);
   if (e.request.method !== "GET") return;
   // Fitxers de l'app: xarxa primer (per rebre actualitzacions), memòria cau si no hi ha connexió
+  // Si la xarxa no respon en 3 s (cobertura dolenta, gimnàs…), s'obre amb la còpia guardada i la xarxa l'actualitza per a la propera vegada
   if (url.origin === location.origin) {
+    // Només es fan servir i es guarden respostes correctes: un error de xarxa (404, 503…) no substitueix mai la còpia bona
+    const net = fetch(e.request, { cache: "no-cache" }).then(r => {
+      if (r.ok) { const cp = r.clone(); caches.open(VERSION).then(c => c.put(e.request, cp)); }
+      return r;
+    }, () => null);
+    const good = net.then(r => r && r.ok ? r : null);
+    const ok = r => r && r.ok ? r : null;
+    const cached = () => caches.match(e.request).then(ok)
+      .then(r => r || caches.match(e.request, { ignoreSearch: true }).then(ok))
+      .then(r => r || (e.request.mode === "navigate" ? caches.match("index.html").then(ok) : null));
+    const slow = new Promise(res => setTimeout(res, 3000)).then(cached);
     e.respondWith(
-      fetch(e.request, { cache: "no-cache" }).then(r => { const cp = r.clone(); caches.open(VERSION).then(c => c.put(e.request, cp)); return r; })
-        .catch(() => caches.match(e.request, { ignoreSearch: true }).then(r => r || caches.match("index.html")))
+      Promise.race([good, slow])
+        .then(r => r || good.then(g => g || cached()))
+        .then(r => r || net.then(n => n || new Response("", { status: 504 })))
     );
+    e.waitUntil(net);
     return;
   }
   // Fotos dels exercicis: memòria cau primer (després funcionen sense connexió)

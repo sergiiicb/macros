@@ -14,7 +14,17 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="Rècord">
-<link rel="stylesheet" href="styles.css?v=22">
+<link rel="stylesheet" href="styles.css?v=23">
+<script>
+  // Si alguna cosa falla en obrir l'app, es mostra l'error en lloc d'una pantalla en blanc
+  window.addEventListener("error", e => {
+    try {
+      let b = document.getElementById("boot-err");
+      if (!b) { b = document.createElement("pre"); b.id = "boot-err"; b.style.cssText = "position:fixed;left:8px;right:8px;top:8px;z-index:9999;background:#fff3f3;color:#a00;border:1px solid #e99;border-radius:10px;padding:10px;font:12px/1.4 monospace;white-space:pre-wrap;max-height:60vh;overflow:auto"; (document.body || document.documentElement).appendChild(b); }
+      b.textContent += "Error: " + (e.message || e) + (e.filename ? "\n" + e.filename.split("/").pop() + ":" + e.lineno : "") + "\n";
+    } catch (x) {}
+  });
+</script>
 </head>
 <body>
 <header class="top" id="top"></header>
@@ -38,16 +48,16 @@
 <div class="sheet-wrap" id="sheet" hidden></div>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-<script src="firebase-config.js?v=22"></script>
-<script src="i18n.js?v=22"></script>
-<script src="foods.js?v=22"></script>
-<script src="core.js?v=22"></script>
-<script src="gym-db.js?v=22"></script>
-<script src="gym.js?v=22"></script>
-<script src="sync.js?v=22"></script>
-<script src="friends.js?v=22"></script>
-<script src="social.js?v=22"></script>
-<script src="app.js?v=22"></script>
+<script src="firebase-config.js?v=23"></script>
+<script src="i18n.js?v=23"></script>
+<script src="foods.js?v=23"></script>
+<script src="core.js?v=23"></script>
+<script src="gym-db.js?v=23"></script>
+<script src="gym.js?v=23"></script>
+<script src="sync.js?v=23"></script>
+<script src="friends.js?v=23"></script>
+<script src="social.js?v=23"></script>
+<script src="app.js?v=23"></script>
 <script>
   if ("serviceWorker" in navigator && location.protocol !== "file:") {
     window.addEventListener("load", () => navigator.serviceWorker.register("sw.js").catch(() => {}));
